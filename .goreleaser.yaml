@@ -1,0 +1,88 @@
+# GoReleaser configuration for Claude Code Monitor
+version: 2
+
+project_name: ccm
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: ccm
+    main: ./cmd/ccm
+    binary: ccm
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
+      - -X main.date={{.Date}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Version }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else if eq .Arch "386" }}i386
+      {{- else }}{{ .Arch }}{{ end }}
+    files:
+      - LICENSE*
+      - README*
+      - CHANGELOG*
+
+checksum:
+  name_template: 'checksums.txt'
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-dev"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^test:'
+      - '^ci:'
+      - '^chore:'
+      - Merge pull request
+      - Merge branch
+
+brews:
+  - name: ccm
+    repository:
+      owner: eduardolat
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+    homepage: "https://github.com/eduardolat/ccm"
+    description: "Claude Code Monitor - Terminal UI for monitoring Claude Code sessions"
+    license: "MIT"
+    skip_upload: auto
+    install: |
+      bin.install "ccm"
+
+release:
+  github:
+    owner: eduardolat
+    name: ccm
+  draft: false
+  prerelease: auto
+  name_template: "v{{.Version}}"
