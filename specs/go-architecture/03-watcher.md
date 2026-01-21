@@ -36,6 +36,10 @@ type Watcher interface {
 
     // Discover finds existing sessions without watching
     Discover() ([]domain.Session, error)
+
+    // ReadHistoricalActivities loads all activities from a session file
+    // Used when selecting a session to display historical logs
+    ReadHistoricalActivities(jsonlPath string, limit int) ([]domain.Activity, error)
 }
 
 // Event represents a file system event
@@ -322,6 +326,36 @@ func (w *FSWatcher) watchRecursive(watcher *fsnotify.Watcher, root string) error
         }
         return nil
     })
+}
+
+// ReadHistoricalActivities reads all activities from a session file
+// This is used to load historical logs when a session is selected
+func (w *FSWatcher) ReadHistoricalActivities(jsonlPath string, limit int) ([]domain.Activity, error) {
+    file, err := os.Open(jsonlPath)
+    if err != nil {
+        return nil, err
+    }
+    defer file.Close()
+
+    var activities []domain.Activity
+
+    scanner := bufio.NewScanner(file)
+    scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024) // 1MB max line
+    for scanner.Scan() {
+        line := scanner.Bytes()
+        acts, _, err := w.parser.ParseLine(line)
+        if err != nil {
+            continue // Skip unparseable lines
+        }
+        activities = append(activities, acts...)
+    }
+
+    // If we have more than limit, take the most recent ones
+    if limit > 0 && len(activities) > limit {
+        activities = activities[len(activities)-limit:]
+    }
+
+    return activities, scanner.Err()
 }
 ```
 

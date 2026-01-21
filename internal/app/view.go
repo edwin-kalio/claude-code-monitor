@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -56,8 +57,8 @@ func (m Model) renderWithOverlay(overlay string) string {
 
 // renderDashboard renders the split-pane dashboard
 func (m Model) renderDashboard() string {
-	// Session list
-	sessionList := m.sessionList.View()
+	// Process list
+	processList := m.processList.View()
 
 	// Log stream
 	logStream := m.logStream.View()
@@ -65,7 +66,7 @@ func (m Model) renderDashboard() string {
 	// Join horizontally
 	return lipgloss.JoinHorizontal(
 		lipgloss.Top,
-		sessionList,
+		processList,
 		logStream,
 	)
 }
@@ -75,22 +76,20 @@ func (m Model) renderSingle() string {
 	return m.logStream.View()
 }
 
-// renderCompact renders minimal view (just session list in compact form)
+// renderCompact renders minimal view (just process list in compact form)
 func (m Model) renderCompact() string {
-	// For compact mode, show condensed session info
-	sessions := m.store.GetSessions()
+	// For compact mode, show condensed process info
 	var lines []string
 
-	for _, s := range sessions {
+	for _, p := range m.processes {
 		status := "○"
-		switch s.ActivityStatus() {
-		case domain.StatusActive:
+		if p.CPU > 10 {
 			status = styles.DiffAdded.Render("●")
-		case domain.StatusStale:
+		} else if p.CPU < 1 {
 			status = styles.Timestamp.Render("◌")
 		}
 
-		name := s.DisplayName
+		name := p.Project
 		if len(name) > 30 {
 			name = name[:27] + "..."
 		}
@@ -99,13 +98,13 @@ func (m Model) renderCompact() string {
 			lipgloss.Left,
 			status, " ",
 			name, " ",
-			styles.Timestamp.Render(s.TokenUsage.FormattedOutput()),
+			styles.Timestamp.Render(fmt.Sprintf("%.1f%%", p.CPU)),
 		)
 		lines = append(lines, line)
 	}
 
 	if len(lines) == 0 {
-		return styles.EmptyState.Width(m.width).Render("No sessions found")
+		return styles.EmptyState.Width(m.width).Render("No Claude agents running")
 	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
@@ -130,7 +129,7 @@ func (m Model) renderStatusLine() string {
 
 	// Loading state
 	if m.loading {
-		return styles.StatusLine.Width(m.width).Render("Loading sessions...")
+		return styles.StatusLine.Width(m.width).Render("Scanning for Claude agents...")
 	}
 
 	// Normal shortcuts

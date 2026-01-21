@@ -3,11 +3,11 @@
 ## Widget Hierarchy
 
 ```
-App (MonitorApp)
+App (Model)
 ├── Header
 ├── Container (main)
-│   ├── SessionList
-│   │   └── SessionItem (multiple)
+│   ├── ProcessList (Running Agents)
+│   │   └── ProcessItem (multiple, scrollable)
 │   └── LogStream
 │       └── LogEntry (multiple)
 ├── ActivityBar
@@ -20,101 +20,133 @@ App (MonitorApp)
 ## Header Widget
 
 ### Purpose
-Display application title and global status.
+Display application title with ASCII art logo, clock, and flash messages.
 
-### Layout
+### Layout (Full - Wide Terminals)
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│  Claude Code Monitor                                           14:32:15 UTC │
+│  █▀▀ █▀▀ █▀▄▀█                                         Claude Code Monitor  │
+│  █▄▄ █▄▄ █ ▀ █                                                   14:32:15  │
+│  ─────────────                                                              │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Layout (Compact - Narrow Terminals)
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│  ◈ CCM                                                          14:32:15   │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Elements
 | Element | Position | Content |
 |---------|----------|---------|
-| Title | Left | "Claude Code Monitor" |
-| Clock | Right | Current time (HH:MM:SS UTC) |
+| Logo | Left | ASCII art "CCM" with gradient (orange/coral) |
+| Subtitle | Right | "Claude Code Monitor" (italic) |
+| Clock | Right | Current time (HH:MM:SS) |
+| Flash | Right | Temporary status messages |
+
+### Gradient Colors
+```go
+gradientColors := []lipgloss.Color{
+    "#ff7b72", // Coral
+    "#ff8c66", // Light coral
+    "#ffa657", // Orange
+}
+```
 
 ### Behavior
 - Clock updates every second
-- Optional: flash on errors
+- Flash messages auto-clear after 3 seconds
+- Switches to compact mode when `width < logoWidth + 25`
 
 ---
 
-## SessionList Widget
+## ProcessList Widget (Running Agents)
 
 ### Purpose
-Display all active sessions with summary info.
+Display all running Claude Code agents with CPU/status info. Supports scrolling when multiple agents are present.
 
 ### Layout
 ```
 ┌───────────────────────────────────┐
-│  ACTIVE SESSIONS                  │
+│  Running Agents                   │
 │  ─────────────────────────────────│
-│  ▶ kalio/platform     [2m ago]   │
-│    Branch: feature/auth           │
-│    Tools: Edit(3) Bash(2)         │
-│    Tokens: 12.4k in / 3.2k out    │
+│  ● kalio                04:03:56  25.3% │
+│  ○ other-project        00:15:22   3.1% │
+│  ◌ idle-project         01:45:00   0.2% │
 │                                   │
-│  ○ other-project      [5m ago]   │
-│    Branch: main                   │
-│    Tools: Grep(1) Read(2)         │
-│    Tokens: 8.1k in / 1.8k out     │
+│                              1/2  │  ← Pagination indicator
 └───────────────────────────────────┘
 ```
 
 ### Properties
 | Property | Type | Description |
 |----------|------|-------------|
-| `sessions` | `list[Session]` | Sessions to display |
-| `selected_id` | `str \| None` | Currently selected |
+| `processes` | `[]process.Process` | Running agents |
+| `width` | `int` | Component width |
+| `height` | `int` | Component height |
 
 ### Methods
 | Method | Description |
 |--------|-------------|
-| `select_next()` | Move selection down |
-| `select_prev()` | Move selection up |
-| `refresh()` | Update session list |
+| `SetProcesses([]Process)` | Update process list |
+| `SetDimensions(w, h)` | Set component size with scrolling support |
+| `SelectedProcess()` | Get currently selected process |
+| `Focus()` / `Blur()` | Focus management |
+
+### Scrolling
+
+Uses bubbles `list.Model` with built-in scrolling:
+
+| Key | Action |
+|-----|--------|
+| `↑` / `k` | Move selection up |
+| `↓` / `j` | Move selection down |
+| `PgUp` | Page up |
+| `PgDn` | Page down |
+| `g` / `Home` | Go to top |
+| `G` / `End` | Go to bottom |
+
+**Pagination**: Shows `1/3` style indicator when items overflow
 
 ### Events Emitted
 | Event | Payload | Trigger |
 |-------|---------|---------|
-| `SessionSelected` | `session_id` | Selection changes |
+| `SelectionMsg` | `Process` | Process selected with Enter |
 
 ---
 
-## SessionItem Widget
+## ProcessItem Display
 
 ### Purpose
-Display single session in the list.
+Display single running agent in the list (single-line format for density).
 
 ### Layout
 ```
-▶ kalio/platform     [2m ago]
-  Branch: feature/auth
-  Tools: Edit(3) Bash(2)
-  Tokens: 12.4k in / 3.2k out
+● kalio                  04:03:56  25.3%
+│ │                      │         │
+│ │                      │         └── CPU percentage
+│ │                      └── Elapsed time
+│ └── Project name (max 22 chars, truncated with ...)
+└── Status icon
 ```
-
-### Properties
-| Property | Type | Description |
-|----------|------|-------------|
-| `session` | `Session` | Session data |
-| `is_selected` | `bool` | Selection state |
-| `is_compact` | `bool` | Compact display mode |
 
 ### Visual States
-| State | Indicator |
-|-------|-----------|
-| Selected | `▶` prefix, highlighted background |
-| Unselected | `○` prefix |
-| Active | Green tint |
-| Idle | Normal |
-| Stale | Dim gray |
+| CPU Usage | Status Icon | Style |
+|-----------|-------------|-------|
+| > 10% (active) | `●` (filled) | Highlighted/active |
+| 1-10% (working) | `○` (open) | Normal |
+| < 1% (idle) | `◌` (dotted) | Stale/dim |
+| Selected | Any | Selected highlight |
 
-### Compact Mode
+### Item Format
 ```
-▶ kalio/platform [2m] Edit(3)
+%s %-22s %12s %5.1f%%
+│  │         │      └── CPU with 1 decimal
+│  │         └── Elapsed time (right-aligned, 12 chars)
+│  └── Project name (left-aligned, 22 chars max)
+└── Status icon
 ```
 
 ---
@@ -335,23 +367,24 @@ Display keyboard shortcuts and help.
 ### Event Flow
 
 ```
-SessionList                    LogStream
+ProcessList                    LogStream
     │                              │
-    │ SessionSelected(id)          │
+    │ SelectionMsg(Process)        │
     └──────────────────────────────┤
                                    │
                                    ▼
-                            Load activities
-                            for session
+                            Match process to session
+                            via WorkingDir
                                    │
-                                   │ ActivitiesLoaded
+                                   │ Load activities
                                    ▼
                             Render entries
 ```
 
 ### Shared State
 
-Widgets access shared `AppState` via app reference:
-- `self.app.state.sessions`
-- `self.app.state.active_session_id`
-- `self.app.state.display_mode`
+Widgets access shared state via app model:
+- `m.processes` - Running Claude agents
+- `m.activeSessionID` - Selected session for log display
+- `m.displayMode` - Dashboard/Single/Compact mode
+- `m.focused` - Which component has keyboard focus

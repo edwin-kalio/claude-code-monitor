@@ -101,10 +101,35 @@ type RawLine struct {
 }
 
 // RawMessage represents the message field
+// Note: Content can be an array of RawContent OR a plain string
 type RawMessage struct {
-    Role    string       `json:"role"`
-    Content []RawContent `json:"content"`
-    Usage   *RawUsage    `json:"usage"`
+    Role    string              `json:"role"`
+    Content jsoniter.RawMessage `json:"content"` // Polymorphic: array or string
+    Usage   *RawUsage           `json:"usage"`
+}
+
+// ParseContent parses the polymorphic content field
+// Claude's JSONL format can have content as:
+// - Array: [{"type": "text", "text": "..."}, {"type": "tool_use", ...}]
+// - String: "simple text message"
+func (m *RawMessage) ParseContent() []RawContent {
+    if len(m.Content) == 0 {
+        return nil
+    }
+
+    // Try array first (most common)
+    var contents []RawContent
+    if err := json.Unmarshal(m.Content, &contents); err == nil {
+        return contents
+    }
+
+    // Try string (user prompts, simple messages)
+    var text string
+    if err := json.Unmarshal(m.Content, &text); err == nil {
+        return []RawContent{{Type: "text", Text: text}}
+    }
+
+    return nil
 }
 
 // RawContent represents a content block (text, tool_use, tool_result)
@@ -152,9 +177,10 @@ func (p *JSONLParser) ParseLine(line []byte) ([]domain.Activity, domain.TokenUsa
         }
     }
 
-    // Extract activities from content blocks
-    activities := make([]domain.Activity, 0, len(raw.Message.Content))
-    for _, content := range raw.Message.Content {
+    // Extract activities from content blocks (handles polymorphic content)
+    contents := raw.Message.ParseContent()
+    activities := make([]domain.Activity, 0, len(contents))
+    for _, content := range contents {
         activity, err := p.parseContent(raw.SessionID, timestamp, domain.Role(raw.Message.Role), content)
         if err != nil {
             continue // Skip unparseable content blocks

@@ -7,19 +7,20 @@ import (
 
 	"github.com/eduardolat/ccm/internal/config"
 	"github.com/eduardolat/ccm/internal/domain"
+	"github.com/eduardolat/ccm/internal/process"
 	"github.com/eduardolat/ccm/internal/store"
 	"github.com/eduardolat/ccm/internal/ui/components/activitybar"
 	"github.com/eduardolat/ccm/internal/ui/components/header"
 	"github.com/eduardolat/ccm/internal/ui/components/help"
 	"github.com/eduardolat/ccm/internal/ui/components/logstream"
-	"github.com/eduardolat/ccm/internal/ui/components/sessionlist"
+	"github.com/eduardolat/ccm/internal/ui/components/processlist"
 )
 
 // FocusedComponent indicates which component has focus
 type FocusedComponent int
 
 const (
-	FocusSessionList FocusedComponent = iota
+	FocusProcessList FocusedComponent = iota
 	FocusLogStream
 	FocusSearch
 )
@@ -27,10 +28,11 @@ const (
 // Model is the main application model
 type Model struct {
 	// Dependencies
-	ctx    context.Context
-	cancel context.CancelFunc
-	store  store.Store
-	cfg    *config.Config
+	ctx     context.Context
+	cancel  context.CancelFunc
+	store   store.Store
+	cfg     *config.Config
+	scanner *process.Scanner
 
 	// Layout state
 	width       int
@@ -39,17 +41,18 @@ type Model struct {
 
 	// Component models
 	header      header.Model
-	sessionList sessionlist.Model
+	processList processlist.Model
 	logStream   logstream.Model
 	activityBar activitybar.Model
 	helpOverlay help.Model
 
 	// UI state
-	focused        FocusedComponent
-	showHelp       bool
-	showSearch     bool
-	filterText     string
+	focused         FocusedComponent
+	showHelp        bool
+	showSearch      bool
+	filterText      string
 	activeSessionID string
+	processes       []process.Process
 
 	// Loading/error state
 	loading bool
@@ -65,12 +68,13 @@ func New(ctx context.Context, st store.Store, cfg *config.Config) Model {
 		cancel:      cancel,
 		store:       st,
 		cfg:         cfg,
+		scanner:     process.NewScanner(),
 		displayMode: domain.DisplayModeDashboard,
-		focused:     FocusSessionList,
+		focused:     FocusProcessList,
 		loading:     true,
 
 		header:      header.New(),
-		sessionList: sessionlist.New(),
+		processList: processlist.New(),
 		logStream:   logstream.New(),
 		activityBar: activitybar.New(),
 		helpOverlay: help.New(),
@@ -83,5 +87,6 @@ func (m Model) Init() tea.Cmd {
 		m.header.Init(),
 		listenForStoreEvents(m.store),
 		tickEverySecond(),
+		scanProcesses(m.scanner),
 	)
 }

@@ -50,24 +50,25 @@ import (
 
     tea "github.com/charmbracelet/bubbletea"
 
-    "github.com/yourusername/ccm/internal/config"
-    "github.com/yourusername/ccm/internal/domain"
-    "github.com/yourusername/ccm/internal/store"
-    "github.com/yourusername/ccm/internal/ui/components/activitybar"
-    "github.com/yourusername/ccm/internal/ui/components/header"
-    "github.com/yourusername/ccm/internal/ui/components/help"
-    "github.com/yourusername/ccm/internal/ui/components/logstream"
-    "github.com/yourusername/ccm/internal/ui/components/sessionlist"
-    "github.com/yourusername/ccm/internal/ui/styles"
+    "github.com/eduardolat/ccm/internal/config"
+    "github.com/eduardolat/ccm/internal/domain"
+    "github.com/eduardolat/ccm/internal/process"
+    "github.com/eduardolat/ccm/internal/store"
+    "github.com/eduardolat/ccm/internal/ui/components/activitybar"
+    "github.com/eduardolat/ccm/internal/ui/components/header"
+    "github.com/eduardolat/ccm/internal/ui/components/help"
+    "github.com/eduardolat/ccm/internal/ui/components/logstream"
+    "github.com/eduardolat/ccm/internal/ui/components/processlist"
 )
 
 // Model is the main application model
 type Model struct {
     // Dependencies
-    ctx    context.Context
-    cancel context.CancelFunc
-    store  store.Store
-    cfg    *config.Config
+    ctx     context.Context
+    cancel  context.CancelFunc
+    store   store.Store
+    cfg     *config.Config
+    scanner *process.Scanner  // NEW: Process scanner
 
     // Layout state
     width       int
@@ -76,16 +77,18 @@ type Model struct {
 
     // Component models
     header      header.Model
-    sessionList sessionlist.Model
+    processList processlist.Model  // Changed from sessionList
     logStream   logstream.Model
     activityBar activitybar.Model
     helpOverlay help.Model
 
     // UI state
-    focused     FocusedComponent
-    showHelp    bool
-    showSearch  bool
-    filterText  string
+    focused         FocusedComponent
+    showHelp        bool
+    showSearch      bool
+    filterText      string
+    activeSessionID string
+    processes       []process.Process  // NEW: Running processes
 
     // Loading/error state
     loading bool
@@ -96,7 +99,7 @@ type Model struct {
 type FocusedComponent int
 
 const (
-    FocusSessionList FocusedComponent = iota
+    FocusProcessList FocusedComponent = iota  // Changed from FocusSessionList
     FocusLogStream
     FocusSearch
 )
@@ -110,12 +113,13 @@ func New(ctx context.Context, st store.Store, cfg *config.Config) Model {
         cancel:      cancel,
         store:       st,
         cfg:         cfg,
+        scanner:     process.NewScanner(),
         displayMode: domain.DisplayModeDashboard,
-        focused:     FocusSessionList,
+        focused:     FocusProcessList,
         loading:     true,
 
         header:      header.New(),
-        sessionList: sessionlist.New(),
+        processList: processlist.New(),
         logStream:   logstream.New(),
         activityBar: activitybar.New(),
         helpOverlay: help.New(),
@@ -127,7 +131,8 @@ func (m Model) Init() tea.Cmd {
     return tea.Batch(
         m.header.Init(),
         listenForStoreEvents(m.store),
-        tickEverySecond(), // For clock updates
+        tickEverySecond(),           // For clock updates
+        scanProcesses(m.scanner),    // NEW: Initial process scan
     )
 }
 ```
@@ -142,12 +147,15 @@ func (m Model) Init() tea.Cmd {
 package app
 
 import (
+    "strings"
+
     tea "github.com/charmbracelet/bubbletea"
 
-    "github.com/yourusername/ccm/internal/domain"
-    "github.com/yourusername/ccm/internal/store"
-    "github.com/yourusername/ccm/internal/ui/components/sessionlist"
-    "github.com/yourusername/ccm/internal/ui/components/logstream"
+    "github.com/eduardolat/ccm/internal/domain"
+    "github.com/eduardolat/ccm/internal/store"
+    "github.com/eduardolat/ccm/internal/ui/components/header"
+    "github.com/eduardolat/ccm/internal/ui/components/processlist"
+    "github.com/eduardolat/ccm/pkg/claude"
 )
 
 // Update handles all messages
@@ -167,18 +175,49 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
     case StoreEventMsg:
         return m.handleStoreEvent(msg)
 
+    // Process scan results (NEW)
+    case ProcessesMsg:
+        return m.handleProcesses(msg)
+
     // Clock tick
-    case TickMsg:
-        m.header, _ = m.header.Update(msg)
-        cmds = append(cmds, tickEverySecond())
+    case header.TickMsg:
+        var cmd tea.Cmd
+        m.header, cmd = m.header.Update(msg)
+        m = m.refreshActivityBar()
+        cmds = append(cmds, cmd, tickEverySecond())
 
     // Component-specific messages
-    case sessionlist.SelectionMsg:
-        m.store.SetActiveSession(msg.SessionID)
-        m.logStream = m.logStream.SetSession(msg.SessionID, m.store.GetActivities(msg.SessionID))
+    case processlist.SelectionMsg:
+        // Match process to session via encoded path
+        processEncodedPath := claude.EncodePath(msg.Process.WorkingDir)
 
-    case logstream.ScrollMsg:
-        m.logStream, _ = m.logStream.Update(msg)
+        sessions := m.store.GetSessions()
+        var bestMatch *domain.Session
+
+        for i := range sessions {
+            s := &sessions[i]
+            if s.EncodedPath == processEncodedPath {
+                bestMatch = s
+                break
+            }
+            // Prefix match for subdirectories
+            if strings.HasPrefix(processEncodedPath, s.EncodedPath) {
+                if bestMatch == nil || len(s.EncodedPath) > len(bestMatch.EncodedPath) {
+                    bestMatch = s
+                }
+            }
+        }
+
+        if bestMatch != nil {
+            m.activeSessionID = bestMatch.ID
+            return m, loadHistoricalActivities(bestMatch.ID, bestMatch.JSONLPath, 500)
+        }
+
+    // Historical activities loaded (NEW)
+    case HistoricalActivitiesMsg:
+        if msg.Err == nil && msg.SessionID == m.activeSessionID {
+            m.logStream = m.logStream.SetActivities(msg.Activities)
+        }
     }
 
     return m, tea.Batch(cmds...)
@@ -194,19 +233,19 @@ func (m Model) handleResize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
     activityBarHeight := 4
     contentHeight := m.height - headerHeight - activityBarHeight - 2 // borders
 
-    // Session list width: 35 chars or 30% of width, whichever is smaller
-    sessionListWidth := min(35, m.width*30/100)
-    logStreamWidth := m.width - sessionListWidth - 1 // -1 for border
+    // Process list width: 35 chars or 30% of width, whichever is smaller
+    processListWidth := min(35, m.width*30/100)
+    logStreamWidth := m.width - processListWidth - 1 // -1 for border
 
     // In single mode, log stream takes full width
     if m.displayMode == domain.DisplayModeSingle {
-        sessionListWidth = 0
+        processListWidth = 0
         logStreamWidth = m.width
     }
 
     // Update component dimensions
     m.header = m.header.SetWidth(m.width)
-    m.sessionList = m.sessionList.SetDimensions(sessionListWidth, contentHeight)
+    m.processList = m.processList.SetDimensions(processListWidth, contentHeight)
     m.logStream = m.logStream.SetDimensions(logStreamWidth, contentHeight)
     m.activityBar = m.activityBar.SetWidth(m.width)
     m.helpOverlay = m.helpOverlay.SetDimensions(m.width, m.height)
@@ -253,17 +292,17 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
     case "tab":
         // Switch focus
-        if m.focused == FocusSessionList {
+        if m.focused == FocusProcessList {
             m.focused = FocusLogStream
         } else {
-            m.focused = FocusSessionList
+            m.focused = FocusProcessList
         }
         return m, nil
 
     case "shift+tab":
         // Switch focus backwards
         if m.focused == FocusLogStream {
-            m.focused = FocusSessionList
+            m.focused = FocusProcessList
         } else {
             m.focused = FocusLogStream
         }
@@ -273,8 +312,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
     // Focus-specific keys
     var cmd tea.Cmd
     switch m.focused {
-    case FocusSessionList:
-        m.sessionList, cmd = m.sessionList.Update(msg)
+    case FocusProcessList:
+        m.processList, cmd = m.processList.Update(msg)
     case FocusLogStream:
         m.logStream, cmd = m.logStream.Update(msg)
     case FocusSearch:
@@ -289,9 +328,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleStoreEvent(msg StoreEventMsg) (tea.Model, tea.Cmd) {
     switch msg.Event.Type {
     case store.StoreEventSessionAdded, store.StoreEventSessionRemoved, store.StoreEventSessionUpdated:
-        // Refresh session list
-        sessions := m.store.GetSessions()
-        m.sessionList = m.sessionList.SetSessions(sessions)
+        // Sessions are managed internally; process list drives the UI
         m.loading = false
 
     case store.StoreEventActivityAdded:
@@ -342,6 +379,26 @@ func (m Model) handleSearchInput(msg tea.KeyMsg) (Model, tea.Cmd) {
     }
 
     return m, nil
+}
+
+// handleProcesses handles process scan results
+func (m Model) handleProcesses(msg ProcessesMsg) (tea.Model, tea.Cmd) {
+    if msg.Err != nil {
+        m.err = msg.Err
+        return m, scanProcessesPeriodically(m.scanner)
+    }
+
+    m.processes = msg.Processes
+    m.processList = m.processList.SetProcesses(msg.Processes)
+    m.loading = false
+
+    // Auto-select first process if none selected and we have processes
+    if len(msg.Processes) > 0 && m.activeSessionID == "" {
+        // Will trigger SelectionMsg which handles session matching
+        m.processList, _ = m.processList.Update(nil) // Select first
+    }
+
+    return m, scanProcessesPeriodically(m.scanner)
 }
 ```
 
@@ -394,12 +451,12 @@ func (m Model) View() string {
 
 // renderDashboard renders the split-pane dashboard
 func (m Model) renderDashboard() string {
-    // Session list with focus indication
-    sessionList := m.sessionList.View()
-    if m.focused == FocusSessionList {
-        sessionList = styles.FocusedBorder.Render(sessionList)
+    // Process list with focus indication
+    processList := m.processList.View()
+    if m.focused == FocusProcessList {
+        processList = styles.FocusedBorder.Render(processList)
     } else {
-        sessionList = styles.NormalBorder.Render(sessionList)
+        processList = styles.NormalBorder.Render(processList)
     }
 
     // Log stream with focus indication
@@ -413,7 +470,7 @@ func (m Model) renderDashboard() string {
     // Join horizontally
     return lipgloss.JoinHorizontal(
         lipgloss.Top,
-        sessionList,
+        processList,
         logStream,
     )
 }
@@ -426,8 +483,8 @@ func (m Model) renderSingle() string {
 
 // renderCompact renders minimal view
 func (m Model) renderCompact() string {
-    // Compact session list only
-    return m.sessionList.ViewCompact()
+    // Compact process list only
+    return m.processList.ViewCompact()
 }
 
 // renderStatusLine renders the bottom status/shortcut line
@@ -475,12 +532,27 @@ import (
 
     tea "github.com/charmbracelet/bubbletea"
 
+    "github.com/yourusername/ccm/internal/domain"
+    "github.com/yourusername/ccm/internal/process"
     "github.com/yourusername/ccm/internal/store"
 )
 
 // StoreEventMsg wraps store events for Bubbletea
 type StoreEventMsg struct {
     Event store.StoreEvent
+}
+
+// ProcessesMsg contains process scan results
+type ProcessesMsg struct {
+    Processes []process.Process
+    Err       error
+}
+
+// HistoricalActivitiesMsg contains loaded historical activities
+type HistoricalActivitiesMsg struct {
+    SessionID  string
+    Activities []domain.Activity
+    Err        error
 }
 
 // TickMsg is sent every second for clock updates
@@ -510,7 +582,9 @@ import (
 
     tea "github.com/charmbracelet/bubbletea"
 
+    "github.com/yourusername/ccm/internal/process"
     "github.com/yourusername/ccm/internal/store"
+    "github.com/yourusername/ccm/internal/watcher"
 )
 
 // listenForStoreEvents returns a command that listens for store events
@@ -528,6 +602,34 @@ func tickEverySecond() tea.Cmd {
         return TickMsg(t)
     })
 }
+
+// scanProcesses scans for running Claude processes
+func scanProcesses(scanner *process.Scanner) tea.Cmd {
+    return func() tea.Msg {
+        procs, err := scanner.Scan()
+        return ProcessesMsg{Processes: procs, Err: err}
+    }
+}
+
+// scanProcessesPeriodically returns a command that scans every 2 seconds
+func scanProcessesPeriodically(scanner *process.Scanner) tea.Cmd {
+    return tea.Tick(2*time.Second, func(t time.Time) tea.Msg {
+        return ProcessesMsg{} // Triggers a new scan in Update
+    })
+}
+
+// loadHistoricalActivities loads activities from a session's JSONL file
+func loadHistoricalActivities(sessionID, jsonlPath string, limit int) tea.Cmd {
+    return func() tea.Msg {
+        w, _ := watcher.NewFSWatcher(watcher.FSWatcherConfig{})
+        activities, err := w.ReadHistoricalActivities(jsonlPath, limit)
+        return HistoricalActivitiesMsg{
+            SessionID:  sessionID,
+            Activities: activities,
+            Err:        err,
+        }
+    }
+}
 ```
 
 ---
@@ -540,10 +642,10 @@ Components communicate through the parent model using messages:
 ┌─────────────────────────────────────────────────────────────────┐
 │                          Main Model                              │
 │                                                                  │
-│  ┌──────────────┐    SessionSelected    ┌──────────────┐       │
-│  │ SessionList  │ ─────────────────────▶│  LogStream   │       │
+│  ┌──────────────┐    ProcessSelected    ┌──────────────┐       │
+│  │ ProcessList  │ ─────────────────────▶│  LogStream   │       │
 │  │              │                        │              │       │
-│  │ - sessions   │                        │ - activities │       │
+│  │ - processes  │                        │ - activities │       │
 │  │ - selected   │                        │ - filter     │       │
 │  └──────────────┘                        └──────────────┘       │
 │         │                                       │                │
@@ -552,8 +654,8 @@ Components communicate through the parent model using messages:
 │  ┌──────────────────────────────────────────────────────────┐   │
 │  │                       Update()                            │   │
 │  │  - Route messages to appropriate component                │   │
-│  │  - Update store when needed                               │   │
-│  │  - Trigger dependent component updates                    │   │
+│  │  - Match process to session via EncodedPath               │   │
+│  │  - Load historical activities for matched session         │   │
 │  └──────────────────────────────────────────────────────────┘   │
 │                                                                  │
 └─────────────────────────────────────────────────────────────────┘

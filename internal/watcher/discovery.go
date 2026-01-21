@@ -10,6 +10,7 @@ import (
 	"time"
 
 	jsoniter "github.com/json-iterator/go"
+	"github.com/rs/zerolog/log"
 
 	"github.com/eduardolat/ccm/internal/domain"
 )
@@ -23,9 +24,13 @@ type DiscoveryConfig struct {
 
 // Discover finds existing sessions in the projects directory
 func (w *FSWatcher) Discover() ([]domain.Session, error) {
-	return w.DiscoverWithConfig(DiscoveryConfig{
+	sessions, err := w.DiscoverWithConfig(DiscoveryConfig{
 		MaxAge: w.maxAge,
 	})
+	if err == nil {
+		log.Debug().Int("count", len(sessions)).Str("dir", w.projectsDir).Msg("Discovered sessions")
+	}
+	return sessions, err
 }
 
 // DiscoverWithConfig finds sessions with custom configuration

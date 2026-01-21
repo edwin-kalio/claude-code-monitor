@@ -7,19 +7,13 @@ Each component follows the Bubbletea pattern with Model, Init, Update, and View 
 ```
 internal/ui/components/
 ├── header/
-│   ├── header.go       # Header component
-│   └── view.go         # Rendering
-├── sessionlist/
-│   ├── list.go         # Session list
-│   ├── item.go         # List item delegate
-│   └── view.go         # Rendering
+│   └── header.go       # Header with ASCII logo and clock
+├── processlist/
+│   └── processlist.go  # Running agents list (scrollable)
 ├── logstream/
-│   ├── stream.go       # Log stream
-│   ├── entry.go        # Entry rendering
-│   └── view.go         # Rendering
+│   └── logstream.go    # Activity log stream
 ├── activitybar/
-│   ├── bar.go          # Activity bar
-│   └── view.go         # Rendering
+│   └── activitybar.go  # Current activity display
 └── help/
     └── help.go         # Help overlay
 ```
@@ -36,18 +30,28 @@ internal/ui/components/
 package header
 
 import (
+    "strings"
     "time"
 
     tea "github.com/charmbracelet/bubbletea"
     "github.com/charmbracelet/lipgloss"
 
-    "github.com/yourusername/ccm/internal/ui/styles"
+    "github.com/eduardolat/ccm/internal/ui/styles"
 )
+
+// ASCII art logo for CCM - Claude Code Monitor (compact 3-line design)
+var logoLines = []string{
+    "█▀▀ █▀▀ █▀▄▀█",
+    "█▄▄ █▄▄ █ ▀ █",
+    "─────────────",
+}
+
+// Compact logo for narrow terminals
+var logoCompact = "◈ CCM"
 
 // Model represents the header component
 type Model struct {
     width     int
-    title     string
     clock     time.Time
     flashMsg  string      // Temporary flash message
     flashTime time.Time   // When flash was set
@@ -56,7 +60,6 @@ type Model struct {
 // New creates a new header model
 func New() Model {
     return Model{
-        title: "Claude Code Monitor",
         clock: time.Now(),
     }
 }
@@ -99,86 +102,119 @@ type TickMsg time.Time
 
 ### View
 
+The header renders differently based on terminal width:
+
 ```go
-// internal/ui/components/header/view.go
-
-package header
-
-import (
-    "github.com/charmbracelet/lipgloss"
-
-    "github.com/yourusername/ccm/internal/ui/styles"
-)
-
 // View renders the header
 func (m Model) View() string {
-    title := styles.HeaderTitle.Render(m.title)
-    clock := styles.HeaderClock.Render(m.clock.Format("15:04:05 UTC"))
+    logoWidth := lipgloss.Width(logoLines[0])
+    useFullLogo := m.width >= logoWidth+25 // Need space for clock and padding
 
-    // Flash message in middle
-    middle := ""
+    if useFullLogo {
+        return m.renderFullLogo()
+    }
+    return m.renderCompactHeader()
+}
+
+// renderFullLogo renders the ANSI art logo with gradient colors
+func (m Model) renderFullLogo() string {
+    // Gradient colors from orange to coral (Claude-inspired)
+    gradientColors := []lipgloss.Color{
+        lipgloss.Color("#ff7b72"), // Coral
+        lipgloss.Color("#ff8c66"), // Light coral
+        lipgloss.Color("#ffa657"), // Orange
+    }
+
+    // Build colored logo
+    var logoBuilder strings.Builder
+    for i, line := range logoLines {
+        colorIdx := i
+        if colorIdx >= len(gradientColors) {
+            colorIdx = len(gradientColors) - 1
+        }
+        coloredLine := lipgloss.NewStyle().
+            Foreground(gradientColors[colorIdx]).
+            Bold(true).
+            Render(line)
+        logoBuilder.WriteString(coloredLine)
+        if i < len(logoLines)-1 {
+            logoBuilder.WriteString("\n")
+        }
+    }
+    logo := logoBuilder.String()
+
+    // Right side: subtitle + clock + flash
+    subtitle := lipgloss.NewStyle().
+        Foreground(styles.Comment).
+        Italic(true).
+        Render("Claude Code Monitor")
+    clock := styles.HeaderClock.Render(m.clock.Format("15:04:05"))
+
+    flash := ""
     if m.flashMsg != "" {
-        middle = styles.HeaderFlash.Render(m.flashMsg)
+        flash = styles.HeaderFlash.Render(m.flashMsg)
     }
 
-    // Calculate spacing
-    titleWidth := lipgloss.Width(title)
-    clockWidth := lipgloss.Width(clock)
-    middleWidth := lipgloss.Width(middle)
+    rightContent := lipgloss.JoinVertical(lipgloss.Right, "", subtitle, clock, flash)
 
-    gap := m.width - titleWidth - clockWidth - middleWidth
-    if gap < 0 {
-        gap = 1
-    }
-
-    padding := lipgloss.NewStyle().Width(gap).Render("")
-
+    // Join logo and right content with calculated gap
     return styles.Header.Width(m.width).Render(
-        lipgloss.JoinHorizontal(
-            lipgloss.Left,
-            title,
-            padding,
-            middle,
-            clock,
-        ),
+        lipgloss.JoinHorizontal(lipgloss.Top, logo, /* gap */, rightContent),
     )
+}
+
+// renderCompactHeader renders a compact header for narrow terminals
+func (m Model) renderCompactHeader() string {
+    logoStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#ffa657")).Bold(true)
+    title := logoStyle.Render(logoCompact)
+    clock := styles.HeaderClock.Render(m.clock.Format("15:04:05"))
+    // ... standard horizontal layout
 }
 ```
 
+### Layout Modes
+
+| Mode | Condition | Height | Content |
+|------|-----------|--------|---------|
+| Full | `width >= logoWidth + 25` | 4 lines | ASCII logo + subtitle + clock |
+| Compact | `width < logoWidth + 25` | 1 line | `◈ CCM` + clock |
+
 ---
 
-## Session List Component
+## Process List Component (Running Agents)
 
 ### Model
 
 ```go
-// internal/ui/components/sessionlist/list.go
+// internal/ui/components/processlist/processlist.go
 
-package sessionlist
+package processlist
 
 import (
     "github.com/charmbracelet/bubbles/list"
     tea "github.com/charmbracelet/bubbletea"
 
-    "github.com/yourusername/ccm/internal/domain"
-    "github.com/yourusername/ccm/internal/ui/styles"
+    "github.com/eduardolat/ccm/internal/process"
+    "github.com/eduardolat/ccm/internal/ui/styles"
 )
 
-// Model represents the session list component
+// Model represents the process list component
 type Model struct {
-    list     list.Model
-    sessions []domain.Session
-    width    int
-    height   int
+    list      list.Model
+    processes []process.Process
+    width     int
+    height    int
 }
 
-// New creates a new session list
+// New creates a new process list
 func New() Model {
-    l := list.New([]list.Item{}, newItemDelegate(), 0, 0)
-    l.Title = "ACTIVE SESSIONS"
-    l.SetShowStatusBar(false)
-    l.SetFilteringEnabled(false)
+    delegate := itemDelegate{}
+    l := list.New([]list.Item{}, delegate, 0, 0)
+    l.Title = "Running Agents"
+    l.SetShowStatusBar(false)    // Disabled to save vertical space
+    l.SetFilteringEnabled(true)  // Enable filtering with /
     l.SetShowHelp(false)
+    l.SetShowPagination(true)    // Show pagination for scrolling indicator
     l.Styles.Title = styles.SessionListTitle
 
     return Model{list: l}
@@ -191,210 +227,194 @@ func (m Model) Init() tea.Cmd {
 
 // Update handles messages
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
+    var cmd tea.Cmd
+
     switch msg := msg.(type) {
     case tea.KeyMsg:
         switch msg.String() {
-        case "up", "k":
-            m.list, _ = m.list.Update(msg)
-        case "down", "j":
-            m.list, _ = m.list.Update(msg)
         case "enter":
-            if i, ok := m.list.SelectedItem().(sessionItem); ok {
+            if item, ok := m.list.SelectedItem().(processItem); ok {
                 return m, func() tea.Msg {
-                    return SelectionMsg{SessionID: i.session.ID}
+                    return SelectionMsg{Process: item.process}
                 }
             }
         }
     }
-    return m, nil
+
+    m.list, cmd = m.list.Update(msg)
+    return m, cmd
 }
 
-// SetSessions updates the session list
-func (m Model) SetSessions(sessions []domain.Session) Model {
-    m.sessions = sessions
-
-    items := make([]list.Item, len(sessions))
-    for i, s := range sessions {
-        items[i] = sessionItem{session: s}
+// SetProcesses updates the process list
+func (m Model) SetProcesses(processes []process.Process) Model {
+    m.processes = processes
+    items := make([]list.Item, len(processes))
+    for i, p := range processes {
+        items[i] = processItem{process: p}
     }
     m.list.SetItems(items)
-
     return m
 }
 
 // SetDimensions sets the component dimensions
-func (m Model) SetDimensions(w, h int) Model {
-    m.width = w
-    m.height = h
-    m.list.SetSize(w-2, h-2) // -2 for borders
+func (m Model) SetDimensions(width, height int) Model {
+    m.width = width
+    m.height = height
+    // Account for border (2) and ensure minimum height for list chrome
+    // The list needs space for: title area (~2 lines) + pagination (~1 line)
+    listWidth := width - 2
+    listHeight := height - 2
+    if listWidth < 10 {
+        listWidth = 10
+    }
+    if listHeight < 5 {
+        listHeight = 5
+    }
+    m.list.SetSize(listWidth, listHeight)
     return m
 }
 
-// SelectedSession returns the currently selected session
-func (m Model) SelectedSession() *domain.Session {
-    if i, ok := m.list.SelectedItem().(sessionItem); ok {
-        return &i.session
+// SelectedProcess returns the currently selected process
+func (m Model) SelectedProcess() *process.Process {
+    if item, ok := m.list.SelectedItem().(processItem); ok {
+        return &item.process
     }
     return nil
 }
 
-// SelectionMsg is sent when a session is selected
+// SelectionMsg is sent when a process is selected
 type SelectionMsg struct {
-    SessionID string
+    Process process.Process
 }
 ```
+
+### Scrolling Behavior
+
+The process list uses bubbles `list.Model` which provides built-in scrolling support:
+
+| Key | Action |
+|-----|--------|
+| `↑` / `k` | Move selection up |
+| `↓` / `j` | Move selection down |
+| `PgUp` | Page up |
+| `PgDn` | Page down |
+| `g` / `Home` | Go to top |
+| `G` / `End` | Go to bottom |
+
+**Pagination Indicator**: When there are more items than fit in the visible area, a pagination indicator (e.g., `1/3`) appears showing the current page.
+
+### Height Allocation
+
+The list's internal height is allocated as:
+- Title bar: ~2 lines
+- Pagination indicator: ~1 line
+- Available for items: remaining height
+
+Minimum height safeguards ensure the list always has at least 5 lines for proper rendering.
 
 ### Item Delegate
 
 ```go
-// internal/ui/components/sessionlist/item.go
+// internal/ui/components/processlist/processlist.go
 
-package sessionlist
-
-import (
-    "fmt"
-    "io"
-    "strings"
-
-    "github.com/charmbracelet/bubbles/list"
-    tea "github.com/charmbracelet/bubbletea"
-    "github.com/charmbracelet/lipgloss"
-
-    "github.com/yourusername/ccm/internal/domain"
-    "github.com/yourusername/ccm/internal/ui/styles"
-)
-
-// sessionItem wraps a session for the list
-type sessionItem struct {
-    session domain.Session
+// processItem implements list.Item for a process
+type processItem struct {
+    process process.Process
 }
 
-func (i sessionItem) FilterValue() string {
-    return i.session.DisplayName
+func (i processItem) Title() string {
+    return i.process.Project
 }
 
-// itemDelegate renders session items
+func (i processItem) Description() string {
+    return fmt.Sprintf("PID: %d | CPU: %.1f%% | %s", i.process.PID, i.process.CPU, i.process.ElapsedStr)
+}
+
+func (i processItem) FilterValue() string {
+    return i.process.Project + " " + i.process.WorkingDir
+}
+
+// itemDelegate handles rendering of process items
 type itemDelegate struct{}
 
-func newItemDelegate() itemDelegate {
-    return itemDelegate{}
-}
-
-func (d itemDelegate) Height() int                             { return 4 }
-func (d itemDelegate) Spacing() int                            { return 1 }
+func (d itemDelegate) Height() int                             { return 1 }  // Single-line items for density
+func (d itemDelegate) Spacing() int                            { return 0 }
 func (d itemDelegate) Update(_ tea.Msg, _ *list.Model) tea.Cmd { return nil }
 
-func (d itemDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
-    i, ok := item.(sessionItem)
+func (d itemDelegate) Render(w io.Writer, m list.Model, index int, listItem list.Item) {
+    i, ok := listItem.(processItem)
     if !ok {
         return
     }
 
-    s := i.session
+    proc := i.process
     isSelected := index == m.Index()
 
-    // Build the lines
-    var lines []string
-
-    // Line 1: indicator + name + time
-    indicator := "○"
-    if isSelected {
-        indicator = "▶"
-    }
-    line1 := fmt.Sprintf("%s %s [%s]", indicator, s.DisplayName, s.TimeSinceActivity())
-    lines = append(lines, line1)
-
-    // Line 2: branch
-    if s.Branch != "" {
-        lines = append(lines, fmt.Sprintf("  Branch: %s", s.Branch))
-    }
-
-    // Line 3: tools
-    tools := s.TopTools(3)
-    if len(tools) > 0 {
-        toolStrs := make([]string, len(tools))
-        for i, t := range tools {
-            toolStrs[i] = t.String()
-        }
-        lines = append(lines, fmt.Sprintf("  Tools: %s", strings.Join(toolStrs, " ")))
-    }
-
-    // Line 4: tokens
-    lines = append(lines, fmt.Sprintf("  Tokens: %s in / %s out",
-        s.TokenUsage.FormattedInput(),
-        s.TokenUsage.FormattedOutput(),
-    ))
-
-    // Apply styling
-    content := strings.Join(lines, "\n")
-
+    // Determine style based on CPU usage and selection
     var style lipgloss.Style
-    switch {
-    case isSelected:
+    if isSelected {
         style = styles.SessionItemSelected
-    case s.ActivityStatus() == domain.StatusActive:
-        style = styles.SessionItemActive
-    case s.ActivityStatus() == domain.StatusStale:
-        style = styles.SessionItemStale
-    default:
-        style = styles.SessionItemNormal
+    } else if proc.CPU > 10 {
+        style = styles.SessionItemActive // Active/high CPU
+    } else if proc.CPU > 1 {
+        style = styles.SessionItemNormal // Normal
+    } else {
+        style = styles.SessionItemStale // Idle
     }
 
-    fmt.Fprint(w, style.Render(content))
+    // Status indicator based on CPU
+    statusIcon := "◌" // idle
+    if proc.CPU > 10 {
+        statusIcon = "●" // active
+    } else if proc.CPU > 1 {
+        statusIcon = "○" // working
+    }
+
+    // Build the display line
+    project := proc.Project
+    if len(project) > 22 {
+        project = project[:19] + "..."
+    }
+
+    elapsed := process.FormatElapsed(proc.ElapsedStr)
+    if len(elapsed) > 12 {
+        elapsed = elapsed[:12]
+    }
+
+    // Format: icon project (elapsed) cpu%
+    line := fmt.Sprintf("%s %-22s %12s %5.1f%%", statusIcon, project, elapsed, proc.CPU)
+    fmt.Fprint(w, style.Render(line))
 }
 ```
+
+### Visual States
+
+| CPU Usage | Status Icon | Style |
+|-----------|-------------|-------|
+| > 10% | `●` (filled) | Active/highlighted |
+| 1-10% | `○` (open) | Normal |
+| < 1% | `◌` (dotted) | Idle/stale |
 
 ### View
 
 ```go
-// internal/ui/components/sessionlist/view.go
-
-package sessionlist
-
-import (
-    "github.com/charmbracelet/lipgloss"
-
-    "github.com/yourusername/ccm/internal/ui/styles"
-)
-
-// View renders the session list
+// View renders the process list
 func (m Model) View() string {
-    if len(m.sessions) == 0 {
-        return m.renderEmpty()
+    if len(m.processes) == 0 {
+        empty := styles.EmptyState.
+            Width(m.width - 4).
+            Render("No Claude agents running\n\nStart Claude Code to see agents here")
+        return styles.NormalBorder.
+            Width(m.width).
+            Height(m.height).
+            Render(empty)
     }
-    return m.list.View()
-}
 
-// ViewCompact renders the compact view
-func (m Model) ViewCompact() string {
-    var lines []string
-    for i, s := range m.sessions {
-        indicator := "○"
-        if i == m.list.Index() {
-            indicator = "▶"
-        }
-        tool := ""
-        if tools := s.TopTools(1); len(tools) > 0 {
-            tool = tools[0].String()
-        }
-        lines = append(lines, fmt.Sprintf("%s %s [%s] %s",
-            indicator, s.DisplayName, s.TimeSinceActivity(), tool))
-    }
-    return strings.Join(lines, "\n")
-}
-
-// renderEmpty renders the empty state
-func (m Model) renderEmpty() string {
-    return styles.EmptyState.Render(
-        lipgloss.JoinVertical(
-            lipgloss.Center,
-            "",
-            "No active Claude Code sessions found",
-            "",
-            "Start a session with: claude",
-            "",
-        ),
-    )
+    content := m.list.View()
+    return styles.NormalBorder.
+        Width(m.width).
+        Height(m.height).
+        Render(content)
 }
 ```
 

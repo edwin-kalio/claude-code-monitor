@@ -36,9 +36,10 @@ claude-code-monitor/
 ├── internal/
 │   ├── app/
 │   │   ├── app.go                  # Main Bubbletea model
-│   │   ├── commands.go             # Bubbletea commands
+│   │   ├── commands.go             # Bubbletea commands (includes process scanning)
 │   │   ├── messages.go             # All message types
-│   │   └── update.go               # Update logic
+│   │   ├── update.go               # Update logic
+│   │   └── view.go                 # View rendering
 │   ├── config/
 │   │   ├── config.go               # Configuration struct
 │   │   └── loader.go               # Load from file/env
@@ -49,14 +50,17 @@ claude-code-monitor/
 │   │   └── types.go                # Enums, constants
 │   ├── parser/
 │   │   ├── parser.go               # JSONL parser interface
-│   │   ├── jsonl.go                # Line-by-line parsing
+│   │   ├── jsonl.go                # Line-by-line parsing (polymorphic content)
 │   │   ├── content.go              # Content block extraction
 │   │   ├── tools.go                # Tool-specific parsing
 │   │   └── path.go                 # Path encoding/decoding
+│   ├── process/                    # NEW: Process scanning
+│   │   └── scanner.go              # Scans for running Claude agents
 │   ├── watcher/
 │   │   ├── watcher.go              # Watcher interface
 │   │   ├── fswatcher.go            # fsnotify implementation
-│   │   └── tracker.go              # File position tracking
+│   │   ├── tracker.go              # File position tracking
+│   │   └── discovery.go            # Session discovery
 │   ├── store/
 │   │   ├── store.go                # State store interface
 │   │   ├── memory.go               # In-memory implementation
@@ -64,19 +68,13 @@ claude-code-monitor/
 │   └── ui/
 │       ├── components/
 │       │   ├── header/
-│       │   │   ├── header.go       # Header model
-│       │   │   └── view.go         # Header view
-│       │   ├── sessionlist/
-│       │   │   ├── list.go         # Session list model
-│       │   │   ├── item.go         # List item delegate
-│       │   │   └── view.go         # List view
+│       │   │   └── header.go       # Header with ASCII logo
+│       │   ├── processlist/        # NEW: Replaces sessionlist
+│       │   │   └── processlist.go  # Running agents list
 │       │   ├── logstream/
-│       │   │   ├── stream.go       # Log stream model
-│       │   │   ├── entry.go        # Log entry rendering
-│       │   │   └── view.go         # Stream view
+│       │   │   └── logstream.go    # Activity log stream
 │       │   ├── activitybar/
-│       │   │   ├── bar.go          # Activity bar model
-│       │   │   └── view.go         # Bar view
+│       │   │   └── activitybar.go  # Current activity display
 │       │   └── help/
 │       │       └── help.go         # Help overlay
 │       ├── keys/
@@ -96,24 +94,35 @@ claude-code-monitor/
 
 ## Data Flow
 
+The application has two parallel data flows: process scanning and file watching.
+
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                              File System                                 │
-│                     ~/.claude/projects/**/*.jsonl                        │
-└─────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    │ fsnotify events
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                              Watcher                                     │
+│                         Process Scanner                                  │
+│                  (scans running claude processes)                        │
 │  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐              │
-│  │  FSWatcher   │───▶│   Tracker    │───▶│   Parser     │              │
-│  │              │    │ (positions)  │    │  (JSONL)     │              │
+│  │  ps command  │───▶│  lsof (cwd)  │───▶│   Process    │              │
+│  │              │    │              │    │  structs     │              │
 │  └──────────────┘    └──────────────┘    └──────────────┘              │
 └─────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    │ domain.Activity
+                                    │ every 2 seconds
+                                    │ ProcessesMsg
                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                          Bubbletea App                                   │
+│  ┌──────────────────────────────────────────────────────────────────┐  │
+│  │                           Model                                   │  │
+│  │  ┌─────────┐ ┌─────────────┐ ┌───────────┐ ┌─────────────┐      │  │
+│  │  │ Header  │ │ ProcessList │ │ LogStream │ │ ActivityBar │      │  │
+│  │  │ (logo)  │ │ (agents)    │ │           │ │             │      │  │
+│  │  └─────────┘ └─────────────┘ └───────────┘ └─────────────┘      │  │
+│  └──────────────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────────────┘
+          │                              ▲
+          │ Process selected             │
+          │ (match WorkingDir to         │
+          │  session's EncodedPath)      │
+          ▼                              │
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                              Store                                       │
 │  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐              │
@@ -121,18 +130,23 @@ claude-code-monitor/
 │  │   (map)      │    │   (buffer)   │    │  (channel)   │              │
 │  └──────────────┘    └──────────────┘    └──────────────┘              │
 └─────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    │ store.Event (via tea.Cmd)
-                                    ▼
+          ▲                              │
+          │ domain.Activity              │ Historical activities
+          │                              │ (load from JSONL)
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                          Bubbletea App                                   │
-│  ┌──────────────────────────────────────────────────────────────────┐  │
-│  │                           Model                                   │  │
-│  │  ┌─────────┐ ┌─────────────┐ ┌───────────┐ ┌─────────────┐      │  │
-│  │  │ Header  │ │ SessionList │ │ LogStream │ │ ActivityBar │      │  │
-│  │  └─────────┘ └─────────────┘ └───────────┘ └─────────────┘      │  │
-│  └──────────────────────────────────────────────────────────────────┘  │
+│                              Watcher                                     │
+│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐              │
+│  │  FSWatcher   │───▶│   Tracker    │───▶│   Parser     │              │
+│  │              │    │ (positions)  │    │  (JSONL)     │              │
+│  └──────────────┘    └──────────────┘    └──────────────┘              │
 └─────────────────────────────────────────────────────────────────────────┘
+                                    ▲
+                                    │ fsnotify events
+┌─────────────────────────────────────────────────────────────────────────┐
+│                              File System                                 │
+│                     ~/.claude/projects/**/*.jsonl                        │
+└─────────────────────────────────────────────────────────────────────────┘
+
                                     │
                                     │ View()
                                     ▼
@@ -140,6 +154,13 @@ claude-code-monitor/
 │                              Terminal                                    │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
+
+### Process ↔ Session Matching
+
+When a process is selected in the UI:
+1. The process's `WorkingDir` is encoded using `claude.EncodePath()`
+2. Sessions are searched for a matching or prefix-matching `EncodedPath`
+3. Historical activities are loaded from the session's JSONL file
 
 ## Document Index
 
